@@ -15,18 +15,21 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "::error::Нет секретов SUPABASE_URL / SUPABASE_ANON_KEY (Settings → Secrets and variables → Actions)"
+            echo "::error::Нет секретов SUPABASE_URL / SUPABASE_ANON_KEY"
             exit 1
           fi
-          
-          # Обратите внимание на закрывающую скобку в конце этой команды: )
-          code=$(curl -sS -o /dev/null -w "%{http_code}" \
-            "$SUPABASE_URL/rest/v1/notes?select=id&limit=1" \
-            -H "apikey: $SUPABASE_ANON_KEY" \
-            -H "Authorization: Bearer $SUPABASE_ANON_KEY")
-            
+
+          # убираем случайные пробелы/переносы и хвостовой слэш
+          URL=$(echo -n "$SUPABASE_URL" | tr -d '[:space:]' | sed 's:/*$::')
+          KEY=$(echo -n "$SUPABASE_ANON_KEY" | tr -d '[:space:]')
+
+          code=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" \
+            "$URL/rest/v1/notes?select=id&limit=1" \
+            -H "apikey: $KEY")
+
           echo "Supabase HTTP: $code"
-          
+          cat /tmp/resp.txt; echo
+
           if [ "$code" = "200" ] || [ "$code" = "206" ]; then
             echo "OK — проект живой"
           else
