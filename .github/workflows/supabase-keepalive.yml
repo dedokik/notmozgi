@@ -24,7 +24,7 @@ jobs:
           KEY=$(echo -n "$SUPABASE_ANON_KEY" | tr -d '[:space:]')
 
           code=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" \
-            "$URL/rest/v1/notes?select=id&limit=1" \
+            "$URL/rest/v1/keepalive?select=id&limit=1" \
             -H "apikey: $KEY")
 
           echo "Supabase HTTP: $code"
