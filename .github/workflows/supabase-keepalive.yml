@@ -21,8 +21,7 @@ jobs:
           fi
           code=$(curl -sS -o /dev/null -w "%{http_code}" \
             "$SUPABASE_URL/rest/v1/notes?select=id&limit=1" \
-            -H "apikey: $SUPABASE_ANON_KEY" \
-            -H "Authorization: Bearer $SUPABASE_ANON_KEY")
+            -H "apikey: $SUPABASE_ANON_KEY"
           echo "Supabase HTTP: $code"
           if [ "$code" = "200" ] || [ "$code" = "206" ]; then
             echo "OK — проект живой"
