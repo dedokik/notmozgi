@@ -7,6 +7,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { db, getSetting, setSetting, DIMENSIONS as BASE_DIMS } from './db.js'
 import { normalizeSupabaseUrl } from './supabase-url.js'
+import { calendarSignature } from './calendar.js'
 
 // id базовых измерений — только они допустимы к синку
 const BASE_DIM_IDS = BASE_DIMS.map((d) => d.id)
@@ -544,23 +545,34 @@ async function pushEvents(sb) {
   try {
     const evs = await db.events.toArray()
     if (!evs.length) return 0
-    const rows = evs.map((e) => ({
+    const { data: cloudEvents, error: readError } = await sb.from('events').select('*')
+    if (readError) throw readError
+    const remoteById = new Map((cloudEvents || []).map((event) => [event.id, event]))
+    const sameEvent = (local, remote) => calendarSignature(local) === calendarSignature(remote)
+      && (local.dimension || null) === (remote.dimension || null)
+      && !!local.is_pinned === !!remote.is_pinned
+    const rows = evs.filter((local) => {
+      const remote = remoteById.get(local.id)
+      if (!remote) return true
+      // Unchanged upserts neither hit the database nor trigger webhooks.
+      if (sameEvent(local, remote)) return false
+      return (local.updatedAt || 0) >= new Date(remote.updated_at).getTime()
+    }).map((e) => ({
       id: e.id,
       day: e.date,
       title: e.title || '',
       dimension: e.dimension || null,
       deleted: !!e.deleted,
       is_pinned: !!e.is_pinned,
+      start_time: e.start_time || null,
+      duration_minutes: Number(e.duration_minutes) || 60,
+      reminder_options: Array.isArray(e.reminder_options) ? e.reminder_options : ['day_before'],
       updated_at: new Date(e.updatedAt || Date.now()).toISOString(),
     }))
-    let { error } = await sb.from('events').upsert(rows, { onConflict: 'id' })
-    if (error && /is_pinned/i.test(error.message || '')) {
-      // в облаке ещё нет колонки закрепления событий — шлём без неё
-      const base = rows.map(({ is_pinned, ...rest }) => rest)
-      ;({ error } = await sb.from('events').upsert(base, { onConflict: 'id' }))
-    }
+    if (!rows.length) return 0
+    const { error } = await sb.from('events').upsert(rows, { onConflict: 'id' })
     if (error) throw error
-    return evs.length
+    return rows.length
   } catch (e) {
     await logSync(`events push skip: ${String(e.message || e).slice(0, 100)}`)
     return 0
@@ -573,16 +585,22 @@ async function pullEvents(sb) {
     if (error) throw error
     let n = 0
     for (const r of data || []) {
+      const ex = await db.events.get(r.id)
+      const cloudTime = new Date(r.updated_at).getTime() || 0
+      // A local edit may have happened while the network request was running.
+      if (ex && (ex.updatedAt || 0) > cloudTime) continue
       const patch = {
         id: r.id,
         date: r.day,
         title: r.title || '',
         dimension: r.dimension || null,
+        start_time: r.start_time || null,
+        duration_minutes: Number(r.duration_minutes) || 60,
+        reminder_options: Array.isArray(r.reminder_options) ? r.reminder_options : ['day_before'],
         deleted: r.deleted ? 1 : 0,
         is_pinned: r.is_pinned ? 1 : 0,
         updatedAt: new Date(r.updated_at).getTime() || Date.now(),
       }
-      const ex = await db.events.get(r.id)
       if (!ex) {
         await db.events.add(patch)
         n++
@@ -591,7 +609,10 @@ async function pullEvents(sb) {
         ex.title !== patch.title ||
         (ex.dimension || null) !== patch.dimension ||
         !!ex.deleted !== !!patch.deleted ||
-        !!ex.is_pinned !== !!patch.is_pinned
+        !!ex.is_pinned !== !!patch.is_pinned ||
+        (ex.start_time || null) !== patch.start_time
+        || (Number(ex.duration_minutes) || 60) !== patch.duration_minutes
+        || JSON.stringify(ex.reminder_options || ['day_before']) !== JSON.stringify(patch.reminder_options)
       ) {
         await db.events.put(patch)
         n++

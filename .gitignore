@@ -2,6 +2,8 @@ node_modules/
 dist/
 *.local
 .env
+.dev.vars
+.wrangler/
 
 # служебная папка ассистента (память проекта)
 .workbuddy-ai/

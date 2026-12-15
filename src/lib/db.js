@@ -204,7 +204,7 @@ export function emptyCanvas() {
 
 // === СОБЫТИЯ КАЛЕНДАРЯ ===
 
-export async function addEvent({ date, title, dimension = null, is_pinned = 0 }) {
+export async function addEvent({ date, title, dimension = null, is_pinned = 0, start_time = null, duration_minutes = 60, reminder_options = ['day_before'] }) {
   const id = `ev${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`
   await db.events.add({
     id,
@@ -212,10 +212,17 @@ export async function addEvent({ date, title, dimension = null, is_pinned = 0 })
     title: title || '',
     dimension: dimension || null,
     is_pinned: is_pinned ? 1 : 0,
+    start_time: start_time || null,
+    duration_minutes,
+    reminder_options,
     deleted: 0,
     updatedAt: nowTs(),
   })
   return id
+}
+
+export async function updateEvent(id, patch) {
+  await db.events.update(id, { ...patch, updatedAt: nowTs() })
 }
 
 export async function toggleEventPin(id) {

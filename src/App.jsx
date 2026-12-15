@@ -15,6 +15,7 @@ import {
   updateNote,
   deleteNoteDeep,
   addEvent as addEventRow,
+  updateEvent as updateEventRow,
   toggleEventPin,
   deleteEvent as deleteEventRow,
 } from './lib/db.js'
@@ -156,6 +157,7 @@ export default function App() {
   const [graphPos, setGraphPos] = useState({}) // { [scope]: { 'note:1': [x, y] } }
   const [graphDraw, setGraphDraw] = useState({}) // { [scope]: { version, elements } }
   const [evModalDay, setEvModalDay] = useState(null)
+  const [editingEvent, setEditingEvent] = useState(null)
   const bodyRef = useViewportShift()
   const drawRef = useRef(null)
   const measureRef = useRef(null)
@@ -246,11 +248,11 @@ export default function App() {
   }
 
   // автопуш в облако через 8 сек после последнего изменения (тихо, без спама статусами)
-  const scheduleAutoPush = () => {
+  const scheduleAutoPush = (delay = 8000) => {
     if (!cloudEnabled) return
     if (autoPushTimer.current) clearTimeout(autoPushTimer.current)
     autoPushTimer.current = setTimeout(async () => {
-      if (syncing.current || document.visibilityState !== 'visible') return
+      if (syncing.current) { scheduleAutoPush(1000); return }
       syncing.current = true
       try {
         const r = await syncNow({ quiet: true })
@@ -260,7 +262,7 @@ export default function App() {
       } finally {
         syncing.current = false
       }
-    }, 8000)
+    }, delay)
   }
 
   const enableNotif = async () => {
@@ -978,33 +980,35 @@ export default function App() {
     scheduleAutoPush()
   }
 
-  const addEventFor = async (title, dimension, isPinned) => {
+  const addEventFor = async (title, dimension, isPinned, options) => {
     if (!evModalDay) return
-    await addEventRow({ date: dayKey(evModalDay), title, dimension, is_pinned: isPinned ? 1 : 0 })
+    const fields = { date: dayKey(evModalDay), title, dimension, is_pinned: isPinned ? 1 : 0, ...options }
+    if (editingEvent?.id) await updateEventRow(editingEvent.id, fields)
+    else await addEventRow(fields)
     setEvModalDay(null)
+    setEditingEvent(null)
     await refresh()
-    scheduleAutoPush()
+    scheduleAutoPush(100)
   }
 
   const addEventQuick = async () => {
     const title = evTitle.trim()
     if (!title) return
-    await addEventRow({ date: focusKey, title, dimension: evDim || null, is_pinned: 0 })
+    setEditingEvent({ date: focusKey, title, dimension: evDim || null, reminder_options: ['day_before'] })
+    setEvModalDay(focusDay)
     setEvTitle('')
-    await refresh()
-    scheduleAutoPush()
   }
 
   const onToggleEventPin = async (id) => {
     await toggleEventPin(id)
     await refresh()
-    scheduleAutoPush()
+    scheduleAutoPush(100)
   }
 
   const onDeleteEvent = async (id) => {
     await deleteEventRow(id)
     await refresh()
-    scheduleAutoPush()
+    scheduleAutoPush(100)
   }
 
   // у «Все» и у каждого измерения — свои позиции узлов и свой рисунок
@@ -1946,7 +1950,10 @@ export default function App() {
                         className="w-2 h-2 rounded-sm shrink-0"
                         style={{ background: dimById[e.dimension]?.color || 'var(--accent)' }}
                       />
-                      <span className="flex-1 truncate">{e.title}</span>
+                      <button className="flex-1 truncate text-left" title="Изменить событие и напоминания"
+                        onClick={() => { setEditingEvent(e); setEvModalDay(focusDay) }}>
+                        {e.start_time ? `${e.start_time.slice(0, 5)} · ` : ''}{e.title}
+                      </button>
                       <button
                         type="button"
                         className={`pin-btn pin-btn-sm ${e.is_pinned ? 'is-on' : ''}`}
@@ -2049,8 +2056,9 @@ export default function App() {
       {evModalDay && (
         <EventModal
           day={evModalDay}
+          event={editingEvent}
           dims={dims.filter((d) => enabledDims.has(d.id))}
-          onClose={() => setEvModalDay(null)}
+          onClose={() => { setEvModalDay(null); setEditingEvent(null) }}
           onCreate={addEventFor}
         />
       )}

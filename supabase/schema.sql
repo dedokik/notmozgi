@@ -65,6 +65,12 @@ create table if not exists public.events (
 
 -- закреплённые даты / пин событий
 alter table public.events add column if not exists is_pinned boolean not null default false;
+-- интеграция с Google Calendar: время, напоминания и ID связанного события.
+alter table public.events add column if not exists start_time time;
+alter table public.events add column if not exists duration_minutes integer not null default 60;
+alter table public.events add column if not exists reminder_options text[] not null default array['day_before']::text[];
+alter table public.events add column if not exists google_event_id text;
+alter table public.events replica identity full;
 
 -- ---------- 4. Связи между заметками ----------
 create table if not exists public.links (
