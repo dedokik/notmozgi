@@ -7,7 +7,7 @@
 import { createClient } from '@supabase/supabase-js'
 import { db, getSetting, setSetting, DIMENSIONS as BASE_DIMS } from './db.js'
 import { normalizeSupabaseUrl } from './supabase-url.js'
-import { calendarSignature } from './calendar.js'
+import { pushEventRows, pullEventRows } from './event-sync.js'
 
 // id базовых измерений — только они допустимы к синку
 const BASE_DIM_IDS = BASE_DIMS.map((d) => d.id)
@@ -541,97 +541,23 @@ async function pullRest(sb) {
 // События календаря: стабильные текстовые id на всех устройствах, upsert по id,
 // удаление — только soft-delete флагом, поэтому никогда не воскресает.
 // Терпим к отсутствию таблицы (старый облачный SQL).
-async function pushEvents(sb) {
-  try {
-    const evs = await db.events.toArray()
-    if (!evs.length) return 0
-    const { data: cloudEvents, error: readError } = await sb.from('events').select('*')
-    if (readError) throw readError
-    const remoteById = new Map((cloudEvents || []).map((event) => [event.id, event]))
-    const sameEvent = (local, remote) => calendarSignature(local) === calendarSignature(remote)
-      && (local.dimension || null) === (remote.dimension || null)
-      && !!local.is_pinned === !!remote.is_pinned
-    const rows = evs.filter((local) => {
-      const remote = remoteById.get(local.id)
-      if (!remote) return true
-      // Unchanged upserts neither hit the database nor trigger webhooks.
-      if (sameEvent(local, remote)) return false
-      return (local.updatedAt || 0) >= new Date(remote.updated_at).getTime()
-    }).map((e) => ({
-      id: e.id,
-      day: e.date,
-      title: e.title || '',
-      dimension: e.dimension || null,
-      deleted: !!e.deleted,
-      is_pinned: !!e.is_pinned,
-      start_time: e.start_time || null,
-      duration_minutes: Number(e.duration_minutes) || 60,
-      reminder_options: Array.isArray(e.reminder_options) ? e.reminder_options : ['day_before'],
-      updated_at: new Date(e.updatedAt || Date.now()).toISOString(),
-    }))
-    if (!rows.length) return 0
-    const { error } = await sb.from('events').upsert(rows, { onConflict: 'id' })
-    if (error) throw error
-    return rows.length
-  } catch (e) {
-    await logSync(`events push skip: ${String(e.message || e).slice(0, 100)}`)
-    return 0
-  }
+async function pushEvents(sb, userId) {
+  return pushEventRows(sb, db.events, userId, logSync)
 }
 
 async function pullEvents(sb) {
-  try {
-    const { data, error } = await sb.from('events').select('*')
-    if (error) throw error
-    let n = 0
-    for (const r of data || []) {
-      const ex = await db.events.get(r.id)
-      const cloudTime = new Date(r.updated_at).getTime() || 0
-      // A local edit may have happened while the network request was running.
-      if (ex && (ex.updatedAt || 0) > cloudTime) continue
-      const patch = {
-        id: r.id,
-        date: r.day,
-        title: r.title || '',
-        dimension: r.dimension || null,
-        start_time: r.start_time || null,
-        duration_minutes: Number(r.duration_minutes) || 60,
-        reminder_options: Array.isArray(r.reminder_options) ? r.reminder_options : ['day_before'],
-        deleted: r.deleted ? 1 : 0,
-        is_pinned: r.is_pinned ? 1 : 0,
-        updatedAt: new Date(r.updated_at).getTime() || Date.now(),
-      }
-      if (!ex) {
-        await db.events.add(patch)
-        n++
-      } else if (
-        ex.date !== patch.date ||
-        ex.title !== patch.title ||
-        (ex.dimension || null) !== patch.dimension ||
-        !!ex.deleted !== !!patch.deleted ||
-        !!ex.is_pinned !== !!patch.is_pinned ||
-        (ex.start_time || null) !== patch.start_time
-        || (Number(ex.duration_minutes) || 60) !== patch.duration_minutes
-        || JSON.stringify(ex.reminder_options || ['day_before']) !== JSON.stringify(patch.reminder_options)
-      ) {
-        await db.events.put(patch)
-        n++
-      }
-    }
-    return n
-  } catch (e) {
-    await logSync(`events pull skip: ${String(e.message || e).slice(0, 100)}`)
-    return 0
-  }
+  return pullEventRows(sb, db.events)
 }
 
-async function runSync(sb, opts) {
+async function runSync(sb, opts, userId) {
   // каждый шаг отдельно: сбой одного не должен оставлять синк «наполовину
   // сделанным» и молчать об этом — всё пишем в журнал диагностики
+  const failures = []
   const step = async (name, fn, fallback) => {
     try {
       return await fn()
     } catch (e) {
+      failures.push(`${name}: ${String(e.message || e)}`)
       await logSync(`${name} FAIL: ${String(e.message || e).slice(0, 140)}`)
       return fallback
     }
@@ -639,19 +565,21 @@ async function runSync(sb, opts) {
 
   await step('push dimensions', () => pushDimensions(sb))
   await step('push notes', () => pushNotes(sb))
-  await step('push events', () => pushEvents(sb))
+  const pushedEvents = (await step('push events', () => pushEvents(sb, userId), 0)) || 0
   // подчистка лишних измерений в облаке — после пуша заметок (иначе FK)
   await step('prune dimensions', () => pruneCloudDimensions(sb))
   const pulled = (await step('pull notes', () => pullNotes(sb), 0)) || 0
   const rest = (await step('pull links/chunks', () => pullRest(sb), { links: 0, chunks: 0 })) || { links: 0, chunks: 0 }
   const pulledEvents = (await step('pull events', () => pullEvents(sb), 0)) || 0
   await step('push links/chunks', () => pushRest(sb))
-  await setSetting('lastSync', new Date().toISOString())
+  if (!failures.length) await setSetting('lastSync', new Date().toISOString())
   // тихие фоновые синки пишут итог только если что-то реально приехало/уехало
   if (!opts.quiet || pulled || rest.links || rest.chunks || pulledEvents) {
-    await logSync(`ok pulled=${pulled} links=${rest.links} chunks=${rest.chunks} events=${pulledEvents}`)
+    await logSync(`${failures.length ? 'partial' : 'ok'} pulled=${pulled} links=${rest.links} chunks=${rest.chunks} events=${pulledEvents}`)
   }
-  return { ok: true, pulled, pulledLinks: rest.links, pulledChunks: rest.chunks, pulledEvents }
+  return { ok: !failures.length, partial: !!failures.length,
+    ...(failures.length ? { reason: `Синхронизация выполнена не полностью. ${failures.join('; ')}` } : {}),
+    pulled, pulledLinks: rest.links, pulledChunks: rest.chunks, pulledEvents, pushedEvents }
 }
 
 // Сколько заметок реально лежит в облаке у текущего пользователя.
@@ -694,13 +622,13 @@ export async function syncNow(opts = {}) {
   const session = await authSession()
   if (!session) return { ok: false, needLogin: true, reason: 'Нужен вход в аккаунт' }
   try {
-    return await runSync(sb, opts)
+    return await runSync(sb, opts, session.user.id)
   } catch (e) {
     // Запрос ушёл анонимом (токен протух между проверкой и отправкой):
     // один раз обновляем сессию и повторяем синк, прежде чем просить войти.
     if (isAuthProblem(e) && (await forceRefresh(sb))) {
       try {
-        const r = await runSync(sb, opts)
+        const r = await runSync(sb, opts, session.user.id)
         await logSync('вход обновлён, синк повторён')
         return r
       } catch (e2) {

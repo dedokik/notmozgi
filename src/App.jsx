@@ -256,9 +256,9 @@ export default function App() {
       syncing.current = true
       try {
         const r = await syncNow({ quiet: true })
-        if (r.ok) await refresh()
+        if (r.ok || r.partial) await refresh()
         // тихо: не выкидываем человека из редактора, но причину показываем
-        else if (r.needLogin) setSyncMsg(r.reason)
+        if (!r.ok && r.reason) setSyncMsg(r.reason)
       } finally {
         syncing.current = false
       }
@@ -315,6 +315,9 @@ export default function App() {
           await normalizeDimensions()
           await refresh()
           markSynced()
+        } else if (r.partial) {
+          await refresh()
+          setSyncMsg(r.reason)
         } else if (r.needLogin) {
           // вход протух: показываем форму входа, а не сырую ошибку базы
           setSyncMsg(r.reason)
@@ -437,6 +440,9 @@ export default function App() {
       if (r.ok) {
         await refresh()
         markSynced()
+      } else if (r.partial) {
+        await refresh()
+        setSyncMsg(r.reason)
       } else if (r.needLogin) {
         setSyncMsg(r.reason)
       }
@@ -465,7 +471,8 @@ export default function App() {
         const r = await syncNow({ quiet: true })
         const all2 = (await db.notes.toArray()).filter((n) => !n.deleted)
         const t = await recalcMissed(all2)
-        if (r.ok || t) await refresh()
+        if (r.ok || r.partial || t) await refresh()
+        if (!r.ok && r.reason) setSyncMsg(r.reason)
         if (r.ok) markSynced()
       } finally {
         syncing.current = false
@@ -716,10 +723,8 @@ export default function App() {
     try {
       const r = await pushEverything()
       setSyncMsg(r.ok ? 'Отправлено в облако. Открой другие устройства и нажми «Синк».' : `Не вышло: ${r.reason}`)
-      if (r.ok) {
-        await refresh()
-        markSynced()
-      }
+      if (r.ok || r.partial) await refresh()
+      if (r.ok) markSynced()
       await refreshCloudCount()
     } catch (e) {
       setSyncMsg(`Не вышло: ${e.message}`)
@@ -747,10 +752,8 @@ export default function App() {
           ? `Ок: заметок ${r.pulled}, чанков ${r.pulledChunks || 0}, событий ${r.pulledEvents || 0}`
           : `Ошибка: ${r.reason}`
       )
-      if (r.ok) {
-        await refresh()
-        markSynced()
-      }
+      if (r.ok || r.partial) await refresh()
+      if (r.ok) markSynced()
       await refreshCloudCount()
     } finally {
       syncing.current = false
@@ -827,10 +830,8 @@ export default function App() {
     try {
       const r = await syncNow()
       setSyncMsg(r.ok ? `Сохранено и синкнуто в ${t}` : `Сохранено локально в ${t}. Синк: ${r.reason}`)
-      if (r.ok) {
-        await refresh()
-        markSynced()
-      }
+      if (r.ok || r.partial) await refresh()
+      if (r.ok) markSynced()
     } finally {
       syncing.current = false
     }
