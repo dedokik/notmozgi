@@ -2,6 +2,10 @@ name = "not"
 main = "worker/index.js"
 compatibility_date = "2026-12-01"
 
+[vars]
+SUPABASE_URL = "https://jeehzjznaqwgdjanykcp.supabase.co"
+GOOGLE_SYNC_USER_ID = "ec6d9cb9-0b0e-4185-ac28-817cb4aaa105"
+
 [assets]
 directory = "./dist"
 binding = "ASSETS"
